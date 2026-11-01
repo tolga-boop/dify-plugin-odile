@@ -7,3 +7,5 @@ Install the packaged plugin in Dify under **Plugins**, then add Odile Direct too
 Use `find_business_agent` first to get a business ID. Read the returned task status before reporting a message or booking as complete. For `send_to_business`, enter `data` as a JSON object string. For `call_business`, enter optional `questions` as a JSON array string. Supply a new `message_id` for each new request and reuse it on retries. When omitted for `send_to_business`, the plugin derives one from the business, skill, and data; identical inputs will produce the same ID even on a later day.
 
 Source: https://github.com/tolga-boop/dify-plugin-odile
+Contact: hello@odilelabs.com (Odile Labs, OdileUSA L.L.C.)
+Prices and the free allowance: https://odilelabs.com/pricing · Developer docs: https://odilelabs.com/developers
