@@ -10,3 +10,5 @@ direct-tools.json
 tests/
 .env*
 .DS_Store
+.gitignore
+.difyignore
