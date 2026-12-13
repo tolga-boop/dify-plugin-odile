@@ -111,6 +111,8 @@ class ToolTests(unittest.TestCase):
                 params = {"optional_empty": "", "optional_none": None, "keep_false": False, "keep_zero": 0}
                 if name == "send_to_business":
                     params.update(biz="x", skill="take_message", data='{"need":"help"}')
+                if name == "call_business":
+                    params.update(on_behalf_consent=True)
                 called_name, arguments = self.invoke(name, params)
                 self.assertEqual(called_name, name)
                 self.assertNotIn("optional_empty", arguments)
@@ -129,7 +131,7 @@ class ToolTests(unittest.TestCase):
         self.assertEqual(explicit["message_id"], "new-request")
 
     def test_json_fields(self):
-        _, args = self.invoke("call_business", {"questions": '["Open?"]'})
+        _, args = self.invoke("call_business", {"questions": '["Open?"]', "on_behalf_consent": True})
         self.assertEqual(args["questions"], ["Open?"])
         with self.assertRaises(ValueError):
             self.invoke("send_to_business", {"biz": "b", "skill": "book", "data": "[]"})
@@ -140,3 +142,37 @@ class ToolTests(unittest.TestCase):
             provider._validate_credentials({"api_key": ""})
             client.assert_called_once_with()
             client.return_value.call.assert_called_once_with("get_m2m_network", {})
+
+    def test_availability_reads_get_no_derived_key(self):
+        _, sent = self.invoke("send_to_business", dict(biz="x", skill="check_availability", data='{"date":"2026-12-20"}'))
+        self.assertNotIn("message_id", sent)
+        _, kept = self.invoke("send_to_business", dict(biz="x", skill="check_availability", data="{}", message_id="mine"))
+        self.assertEqual(kept["message_id"], "mine")
+        _, booked = self.invoke("send_to_business", dict(biz="x", skill="book", data='{"b":2,"a":1}'))
+        self.assertEqual(booked["message_id"], hashlib.sha256(('xbook' + json.dumps({"a": 1, "b": 2}, sort_keys=True)).encode()).hexdigest()[:40])
+
+    CALL = dict(number="+15615550123", business_name="B", caller_name="A", callback_number="+15615550199",
+                need="hours", message_id="c1", on_behalf_consent=True)
+
+    def test_call_needs_consent_and_a_message_call_takes_no_questions(self):
+        _, sent = self.invoke("call_business", dict(self.CALL, purpose="message"))
+        self.assertEqual(sent, dict(self.CALL, purpose="message"))
+        _, sent = self.invoke("call_business", dict(self.CALL, purpose="", questions='["Open?"]'))
+        self.assertEqual(sent, dict(self.CALL, questions=["Open?"]))
+        for bad in ({"on_behalf_consent": False}, {"on_behalf_consent": "true"}, {"on_behalf_consent": None},
+                    {"purpose": "message", "questions": '["Open?"]'}, {"purpose": "sales"}):
+            module = importlib.import_module("tools.call_business")
+            instance = module.CallBusinessTool()
+            instance.runtime = types.SimpleNamespace(credentials={"api_key": "key"})
+            with self.subTest(bad=bad), patch("tools._tool.OdileDirectClient") as client:
+                with self.assertRaises(ValueError):
+                    list(instance._invoke(dict(self.CALL, **bad)))
+                client.return_value.call.assert_not_called()
+
+    def test_call_text_states_the_live_rules(self):
+        text = json.loads(Path("tools/call_business.yaml").read_text())["description"]["llm"]
+        for phrase in ("calls are on by default", "every day, 8:00 to 21:00", "purpose message"):
+            self.assertIn(phrase, text)
+        for retired in ("human opt-in", "Monday to Friday"):
+            self.assertNotIn(retired, text)
+
