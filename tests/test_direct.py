@@ -50,6 +50,7 @@ REQUIRED = {
     "get_replies": {"thread_id"},
     "reply_to_business": {"thread_id", "text"},
     "call_business": {"number", "business_name", "caller_name", "callback_number", "need", "on_behalf_consent", "message_id"},
+    "reach_business": {"number", "need", "caller_name", "callback_number", "on_behalf_consent", "message_id"},
     "get_call_result": {"task_id"},
     "answer_call_question": {"task_id", "answer"},
     "get_direct_usage": set(),
@@ -111,7 +112,7 @@ class ToolTests(unittest.TestCase):
                 params = {"optional_empty": "", "optional_none": None, "keep_false": False, "keep_zero": 0}
                 if name == "send_to_business":
                     params.update(biz="x", skill="take_message", data='{"need":"help"}')
-                if name == "call_business":
+                if name in ("call_business", "reach_business"):
                     params.update(on_behalf_consent=True)
                 called_name, arguments = self.invoke(name, params)
                 self.assertEqual(called_name, name)
@@ -175,4 +176,36 @@ class ToolTests(unittest.TestCase):
             self.assertIn(phrase, text)
         for retired in ("human opt-in", "Monday to Friday"):
             self.assertNotIn(retired, text)
+
+    def test_call_text_states_the_free_calls(self):
+        definition = json.loads(Path("tools/call_business.yaml").read_text())
+        for text in (definition["description"]["llm"], definition["description"]["human"]["en_US"]):
+            self.assertIn("first 3 answered calls are free, up to 180 seconds each", text)
+        seconds = next(p for p in definition["parameters"] if p["name"] == "max_seconds")
+        self.assertIn("A free call ends within 180 seconds.", seconds["llm_description"])
+
+    REACH = dict(number="+15615550123", need="Please call me about a leaking tap.", caller_name="A",
+                 callback_number="+15615550199", message_id="r1", on_behalf_consent=True)
+
+    def test_reach_sends_one_message_and_needs_consent(self):
+        _, sent = self.invoke("reach_business", dict(self.REACH, business_name=""))
+        self.assertEqual(sent, self.REACH)
+        _, sent = self.invoke("reach_business", dict(self.REACH, business_name="Harbor Plumbing"))
+        self.assertEqual(sent, dict(self.REACH, business_name="Harbor Plumbing"))
+        for bad in ({"on_behalf_consent": False}, {"on_behalf_consent": "true"}, {"on_behalf_consent": None}):
+            instance = importlib.import_module("tools.reach_business").ReachBusinessTool()
+            instance.runtime = types.SimpleNamespace(credentials={"api_key": "key"})
+            with self.subTest(bad=bad), patch("tools._tool.OdileDirectClient") as client:
+                with self.assertRaises(ValueError):
+                    list(instance._invoke(dict(self.REACH, **bad)))
+                client.return_value.call.assert_not_called()
+
+    def test_reach_is_offered_and_says_what_it_does(self):
+        provider = json.loads(Path("provider/odile.yaml").read_text())
+        self.assertIn("tools/reach_business.yaml", provider["tools"])
+        definition = json.loads(Path("tools/reach_business.yaml").read_text())
+        self.assertEqual([p["name"] for p in definition["parameters"]],
+                         ["number", "need", "caller_name", "callback_number", "on_behalf_consent", "message_id", "business_name"])
+        for phrase in ("route direct", "route call", "route none", "a call cannot be recalled", "on_behalf_consent true"):
+            self.assertIn(phrase, definition["description"]["llm"])
 

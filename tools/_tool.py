@@ -14,6 +14,9 @@ class DirectTool(Tool):
                     arguments[key] = json.loads(arguments[key])
                 if not isinstance(arguments[key], expected):
                     raise ValueError(f"{key} must be a JSON {expected.__name__}")
+        if self.name == "reach_business" and arguments.get("on_behalf_consent") is not True:
+            # It can message or phone a real business: never without the person's word.
+            raise ValueError("Explicit consent is required to reach a business.")
         if self.name == "call_business":
             # A real phone call: never send one the person did not ask for.
             if arguments.get("on_behalf_consent") is not True:

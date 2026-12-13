@@ -42,6 +42,7 @@
     "tools/get_replies.yaml",
     "tools/reply_to_business.yaml",
     "tools/call_business.yaml",
+    "tools/reach_business.yaml",
     "tools/get_call_result.yaml",
     "tools/answer_call_question.yaml",
     "tools/get_direct_usage.yaml",

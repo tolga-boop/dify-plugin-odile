@@ -1,0 +1,145 @@
+{
+  "identity": {
+    "name": "reach_business",
+    "author": "odilelabs",
+    "label": {
+      "en_US": "Reach Business",
+      "zh_Hans": "Reach Business",
+      "pt_BR": "Reach Business"
+    }
+  },
+  "description": {
+    "human": {
+      "en_US": "Get one message to a business by its phone number, whichever way reaches it, in a single call. When the number is on Odile Direct the message is delivered as a task (route direct, state delivered). When it is not, and the number is a US or Canadian business line, Odile phones it and leaves the message with whoever answers or on voicemail (route call, state calling; read get_call_result with the returned task_id): that needs business_name and follows every call_business rule, price and limit. Otherwise it returns route none with a reason (not_listed, sign_in_required or calls_unavailable) and what would make the number reachable. Use it instead of find_business_agent plus send_to_business or call_business when all you need is to leave a message; use those tools for bookings, availability or questions. It can contact a real business and a call cannot be recalled. Requires sign-in, direct:tasks and the person’s permission (on_behalf_consent true). message_id is required: reuse it unchanged on every retry so the business is reached once. Returns {route, reached, state, number, business, task_id, status_url, error, detail, next}. Example: number='+15615550123', need='Please call me about a leaking tap.', caller_name='Ana Diaz', callback_number='+15615550199', on_behalf_consent=true, message_id='reach-8f2', business_name='Harbor Plumbing'.",
+      "zh_Hans": "Get one message to a business by its phone number, whichever way reaches it, in a single call. When the number is on Odile Direct the message is delivered as a task (route direct, state delivered). When it is not, and the number is a US or Canadian business line, Odile phones it and leaves the message with whoever answers or on voicemail (route call, state calling; read get_call_result with the returned task_id): that needs business_name and follows every call_business rule, price and limit. Otherwise it returns route none with a reason (not_listed, sign_in_required or calls_unavailable) and what would make the number reachable. Use it instead of find_business_agent plus send_to_business or call_business when all you need is to leave a message; use those tools for bookings, availability or questions. It can contact a real business and a call cannot be recalled. Requires sign-in, direct:tasks and the person’s permission (on_behalf_consent true). message_id is required: reuse it unchanged on every retry so the business is reached once. Returns {route, reached, state, number, business, task_id, status_url, error, detail, next}. Example: number='+15615550123', need='Please call me about a leaking tap.', caller_name='Ana Diaz', callback_number='+15615550199', on_behalf_consent=true, message_id='reach-8f2', business_name='Harbor Plumbing'.",
+      "pt_BR": "Get one message to a business by its phone number, whichever way reaches it, in a single call. When the number is on Odile Direct the message is delivered as a task (route direct, state delivered). When it is not, and the number is a US or Canadian business line, Odile phones it and leaves the message with whoever answers or on voicemail (route call, state calling; read get_call_result with the returned task_id): that needs business_name and follows every call_business rule, price and limit. Otherwise it returns route none with a reason (not_listed, sign_in_required or calls_unavailable) and what would make the number reachable. Use it instead of find_business_agent plus send_to_business or call_business when all you need is to leave a message; use those tools for bookings, availability or questions. It can contact a real business and a call cannot be recalled. Requires sign-in, direct:tasks and the person’s permission (on_behalf_consent true). message_id is required: reuse it unchanged on every retry so the business is reached once. Returns {route, reached, state, number, business, task_id, status_url, error, detail, next}. Example: number='+15615550123', need='Please call me about a leaking tap.', caller_name='Ana Diaz', callback_number='+15615550199', on_behalf_consent=true, message_id='reach-8f2', business_name='Harbor Plumbing'."
+    },
+    "llm": "Get one message to a business by its phone number, whichever way reaches it, in a single call. When the number is on Odile Direct the message is delivered as a task (route direct, state delivered). When it is not, and the number is a US or Canadian business line, Odile phones it and leaves the message with whoever answers or on voicemail (route call, state calling; read get_call_result with the returned task_id): that needs business_name and follows every call_business rule, price and limit. Otherwise it returns route none with a reason (not_listed, sign_in_required or calls_unavailable) and what would make the number reachable. Use it instead of find_business_agent plus send_to_business or call_business when all you need is to leave a message; use those tools for bookings, availability or questions. It can contact a real business and a call cannot be recalled. Requires sign-in, direct:tasks and the person’s permission (on_behalf_consent true). message_id is required: reuse it unchanged on every retry so the business is reached once. Returns {route, reached, state, number, business, task_id, status_url, error, detail, next}. Example: number='+15615550123', need='Please call me about a leaking tap.', caller_name='Ana Diaz', callback_number='+15615550199', on_behalf_consent=true, message_id='reach-8f2', business_name='Harbor Plumbing'."
+  },
+  "parameters": [
+    {
+      "name": "number",
+      "type": "string",
+      "required": true,
+      "label": {
+        "en_US": "Number",
+        "zh_Hans": "Number",
+        "pt_BR": "Number"
+      },
+      "human_description": {
+        "en_US": "The business’s E.164 phone number, e.g. +15615550123.",
+        "zh_Hans": "The business’s E.164 phone number, e.g. +15615550123.",
+        "pt_BR": "The business’s E.164 phone number, e.g. +15615550123."
+      },
+      "llm_description": "The business’s E.164 phone number, e.g. +15615550123.",
+      "form": "llm"
+    },
+    {
+      "name": "need",
+      "type": "string",
+      "required": true,
+      "label": {
+        "en_US": "Need",
+        "zh_Hans": "Need",
+        "pt_BR": "Need"
+      },
+      "human_description": {
+        "en_US": "The message for the business.",
+        "zh_Hans": "The message for the business.",
+        "pt_BR": "The message for the business."
+      },
+      "llm_description": "The message for the business.",
+      "form": "llm"
+    },
+    {
+      "name": "caller_name",
+      "type": "string",
+      "required": true,
+      "label": {
+        "en_US": "Caller Name",
+        "zh_Hans": "Caller Name",
+        "pt_BR": "Caller Name"
+      },
+      "human_description": {
+        "en_US": "The named person the message is from.",
+        "zh_Hans": "The named person the message is from.",
+        "pt_BR": "The named person the message is from."
+      },
+      "llm_description": "The named person the message is from.",
+      "form": "llm"
+    },
+    {
+      "name": "callback_number",
+      "type": "string",
+      "required": true,
+      "label": {
+        "en_US": "Callback Number",
+        "zh_Hans": "Callback Number",
+        "pt_BR": "Callback Number"
+      },
+      "human_description": {
+        "en_US": "That person’s own callback number in E.164, never the business’s.",
+        "zh_Hans": "That person’s own callback number in E.164, never the business’s.",
+        "pt_BR": "That person’s own callback number in E.164, never the business’s."
+      },
+      "llm_description": "That person’s own callback number in E.164, never the business’s.",
+      "form": "llm"
+    },
+    {
+      "name": "on_behalf_consent",
+      "type": "boolean",
+      "required": true,
+      "label": {
+        "en_US": "On Behalf Consent",
+        "zh_Hans": "On Behalf Consent",
+        "pt_BR": "On Behalf Consent"
+      },
+      "human_description": {
+        "en_US": "True only after that person asked for this.",
+        "zh_Hans": "True only after that person asked for this.",
+        "pt_BR": "True only after that person asked for this."
+      },
+      "llm_description": "True only after that person asked for this.",
+      "form": "llm"
+    },
+    {
+      "name": "message_id",
+      "type": "string",
+      "required": true,
+      "label": {
+        "en_US": "Message Id",
+        "zh_Hans": "Message Id",
+        "pt_BR": "Message Id"
+      },
+      "human_description": {
+        "en_US": "A stable request id; reuse it unchanged on every retry.",
+        "zh_Hans": "A stable request id; reuse it unchanged on every retry.",
+        "pt_BR": "A stable request id; reuse it unchanged on every retry."
+      },
+      "llm_description": "A stable request id; reuse it unchanged on every retry.",
+      "form": "llm"
+    },
+    {
+      "name": "business_name",
+      "type": "string",
+      "required": false,
+      "label": {
+        "en_US": "Business Name",
+        "zh_Hans": "Business Name",
+        "pt_BR": "Business Name"
+      },
+      "human_description": {
+        "en_US": "Who Odile is calling. Needed only when the number is not on Direct.",
+        "zh_Hans": "Who Odile is calling. Needed only when the number is not on Direct.",
+        "pt_BR": "Who Odile is calling. Needed only when the number is not on Direct."
+      },
+      "llm_description": "Who Odile is calling. Needed only when the number is not on Direct.",
+      "form": "llm"
+    }
+  ],
+  "extra": {
+    "python": {
+      "source": "tools/reach_business.py"
+    }
+  }
+}
