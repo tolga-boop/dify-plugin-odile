@@ -152,11 +152,28 @@ def _reply(body, rpc_id, failure):
         value = _text_value(parts)
         if failed:
             # Direct returns actionable refusals in text (e.g. not_found and
-            # voice_fallback). Never present structured success on an error.
-            if not isinstance(value, dict) or not isinstance(value.get("error"), str) or not value["error"].strip():
-                raise OdileError(-32603, f"MCP tool failed. {_CAUTION}")
+            # voice_fallback). Never present structured success on an error: a
+            # refusal that also claims a booking, success or a task is refused.
+            if (not isinstance(value, dict) or not isinstance(value.get("error"), str) or not value["error"].strip()
+                    or "task" in value
+                    or any(value.get(key, False) is not False for key in ("booked", "ok", "success"))):
+                said = _failure_text(parts, result.get("structuredContent"))
+                # The server's words help a caller correct a request; the result is still refused.
+                raise OdileError(-32603, f"MCP tool failed: {said} {_CAUTION}" if said else f"MCP tool failed. {_CAUTION}")
         return value
     return _UNMATCHED
+
+
+def _failure_text(parts, structured):
+    """The server's own words for a failed tool call, flattened and capped, for the exception message only."""
+    if parts:
+        text = " ".join(parts)
+    elif isinstance(structured, dict) and isinstance(structured.get("error"), str):
+        text = structured["error"]
+    else:
+        return ""
+    text = " ".join(text.removeprefix("\ufeff").split())
+    return text if len(text) <= 500 else text[:497] + "..."
 
 
 def _chunks(stream, failure, deadline):

@@ -447,3 +447,37 @@ class TransportTests(unittest.TestCase):
                 self.client.call("test", {})
             self.assertEqual(caught.exception.code, status)
         self.assertEqual(self.paths, [("POST", "/direct")] * 5)
+
+
+class RefusalTests(unittest.TestCase):
+    """0.1.1: an error result never carries a booking, and a failure keeps the server's words (13 Dec 2026)."""
+
+    def failed(self, *parts):
+        return {"jsonrpc": "2.0", "id": 1,
+                "result": {"isError": True, "content": [{"type": "text", "text": part} for part in parts]}}
+
+    def test_a_refusal_that_also_claims_success_is_refused(self):
+        for claim in ('"booked": true', '"ok": true', '"success": true', '"task": {"state": "completed"}'):
+            with self.assertRaises(OdileError) as caught:
+                invoke(encode(self.failed('{"error": "slot_taken", %s}' % claim)))
+            self.assertEqual(caught.exception.code, -32603)
+            self.assertIn("slot_taken", str(caught.exception), claim)
+
+    def test_plain_text_error_is_kept(self):
+        text = "MCP error -32602: Input validation error: expected string, received undefined at number"
+        with self.assertRaises(OdileError) as caught:
+            invoke(encode(self.failed(text)))
+        self.assertIn("received undefined at number", str(caught.exception))
+        self.assertIn("Check the action status before retrying.", str(caught.exception))
+
+    def test_long_or_empty_text(self):
+        with self.assertRaises(OdileError) as caught:
+            invoke(encode(self.failed("x" * 2000)))
+        self.assertLess(len(str(caught.exception)), 600)
+        with self.assertRaises(OdileError) as caught:
+            invoke(encode(self.failed()))
+        self.assertIn("MCP tool failed.", str(caught.exception))
+
+    def test_direct_refusal_is_still_returned_as_a_value(self):
+        detail = invoke(encode(self.failed('{"error": "payment_required", "buy_url": "https://odilelabs.com/developers"}')))
+        self.assertEqual(detail["error"], "payment_required")
