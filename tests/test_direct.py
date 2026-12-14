@@ -10,12 +10,21 @@ from unittest.mock import patch
 from tools._client import OdileDirectClient, OdileError
 
 
+def rpc(req, **fields):
+    return json.dumps({"jsonrpc": "2.0", "id": json.loads(req.data)["id"], **fields}).encode()
+
+
 class ClientTests(unittest.TestCase):
     def test_envelope_and_headers(self):
         for key in (None, "test-key"):
             with self.subTest(key=key):
                 requests = []
-                client = OdileDirectClient(api_key=key, fetch=lambda req: (requests.append(req) or 200, b'{"result":{"content":[]}}'))
+
+                def fetch(req):
+                    requests.append(req)
+                    return 200, rpc(req, result={"content": []})
+
+                client = OdileDirectClient(api_key=key, fetch=fetch)
                 client.call("find_business_agent", {"number": "+12345678"})
                 req = requests[0]
                 self.assertEqual(req.full_url, "https://odilelabs.com/mcp/direct")
@@ -23,7 +32,12 @@ class ClientTests(unittest.TestCase):
                 self.assertEqual(req.get_header("Content-type"), "application/json")
                 self.assertEqual(req.get_header("Accept"), "application/json, text/event-stream")
                 self.assertEqual(req.get_header("Authorization"), "Bearer test-key" if key else None)
-                self.assertEqual(json.loads(req.data), {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "find_business_agent", "arguments": {"number": "+12345678"}}})
+                payload = json.loads(req.data)
+                self.assertIs(type(payload["id"]), int)
+                self.assertEqual(payload, {
+                    "jsonrpc": "2.0", "id": payload["id"], "method": "tools/call",
+                    "params": {"name": "find_business_agent", "arguments": {"number": "+12345678"}},
+                })
 
     def test_response_content(self):
         cases = [
@@ -33,13 +47,18 @@ class ClientTests(unittest.TestCase):
         ]
         for response, expected in cases:
             with self.subTest(response=response):
-                client = OdileDirectClient(fetch=lambda req: (200, json.dumps(response).encode()))
+                client = OdileDirectClient(fetch=lambda req: (200, rpc(req, **response)))
                 self.assertEqual(client.call("x", {}), expected)
 
     def test_errors(self):
-        for status, body, code, message in [(200, b'{"error":{"code":-1,"message":"bad"}}', -1, 'bad'), (403, b'{"error":{"message":"denied"}}', 403, 'denied'), (502, b'bad gateway', 502, 'bad gateway')]:
+        cases = [
+            (200, lambda req: rpc(req, error={"code": -1, "message": "bad"}), -1, "bad"),
+            (403, lambda _: b'{"error":{"message":"denied"}}', 403, "denied"),
+            (502, lambda _: b"bad gateway", 502, "bad gateway"),
+        ]
+        for status, body, code, message in cases:
             with self.subTest(status=status), self.assertRaises(OdileError) as error:
-                OdileDirectClient(fetch=lambda req: (status, body)).call("x", {})
+                OdileDirectClient(fetch=lambda req: (status, body(req))).call("x", {})
             self.assertEqual(error.exception.code, code)
             self.assertEqual(error.exception.message, message)
 
@@ -130,6 +149,31 @@ class ToolTests(unittest.TestCase):
         self.assertEqual(second["message_id"], expected)
         _, explicit = self.invoke("send_to_business", {**params, "message_id": "new-request"})
         self.assertEqual(explicit["message_id"], "new-request")
+
+    def test_fresh_invocations_keep_the_booking_key_but_ignore_stale_receipts(self):
+        requests = []
+
+        def fetch(req):
+            requests.append(json.loads(req.data))
+            old = b""
+            if len(requests) > 1:
+                old = b"data: " + json.dumps({"jsonrpc": "2.0", "id": requests[-2]["id"],
+                                            "result": {"structuredContent": {"stale": True}}}).encode() + b"\n\n"
+            current = rpc(req, result={"structuredContent": {"receipt": len(requests)}})
+            return 200, old + b"data: " + current + b"\n\n"
+
+        def fresh_client(**kwargs):
+            return OdileDirectClient(fetch=fetch, **kwargs)
+
+        tool = importlib.import_module("tools.send_to_business").SendToBusinessTool()
+        tool.runtime = types.SimpleNamespace(credentials={})
+        with patch("tools._tool.OdileDirectClient", side_effect=fresh_client):
+            for i, data in enumerate(('{"a":1,"b":2}', '{"b":2,"a":1}') * 3, 1):
+                messages = list(tool._invoke({"biz": "demo", "skill": "book", "data": data}))
+                self.assertEqual(messages[0], ("json", {"receipt": i}))
+        self.assertEqual(len(requests), 6)
+        self.assertEqual(len({r["id"] for r in requests}), 6)
+        self.assertEqual(len({r["params"]["arguments"]["message_id"] for r in requests}), 1)
 
     def test_json_fields(self):
         _, args = self.invoke("call_business", {"questions": '["Open?"]', "on_behalf_consent": True})
