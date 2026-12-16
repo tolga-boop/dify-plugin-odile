@@ -36,6 +36,134 @@ def invoke(data, status=200):
         return OdileDirectClient(fetch=lambda _: (status, data)).call("test", {})
 
 
+def task(data, state="COMPLETED"):
+    return {"task": {"id": "t1", "status": {"state": "TASK_STATE_" + state},
+                     "artifacts": [{"parts": [{"mediaType": "application/json", "data": data}]}]}}
+
+
+class BookingTaskTests(unittest.TestCase):
+    yes = task({"booked": True, "booking_id": "slot-1"})
+    no = task({"booked": False, "error": "slot_taken"}, "REJECTED")
+
+    def send(self, structured, *parts, stream=False, skill="book", tool="send_to_business",
+             url="https://odilelabs.com/mcp/direct", failed=False, args=None):
+        if args is None:
+            args = {"skill": skill, "message_id": "stable"}
+            if skill == "book":
+                args["request_id"] = "handoff-1"
+        calls = []
+
+        def fetch(request):
+            packet = json.loads(request.data)
+            calls.append(packet)
+            self.assertEqual(request.method, "POST")
+            self.assertEqual(packet["params"], {"name": tool, "arguments": dict(args)})
+            frame = text_reply(*parts, rpc_id=packet["id"])
+            if structured is not None:
+                frame["result"]["structuredContent"] = structured
+            if failed:
+                frame["result"]["isError"] = True
+            other = reply(packet["id"] + 1, self.no)
+            if stream:
+                return 200, event(other) + event(frame) + event(reply(packet["id"], self.yes))
+            return 200, encode([other, frame])
+
+        try:
+            return OdileDirectClient(base_url=url, fetch=fetch).call(tool, args)
+        finally:
+            self.assertEqual(len(calls), 1)
+
+    def conflict(self, *args, **kwargs):
+        with self.assertRaisesRegex(OdileError, "before retrying") as caught:
+            self.send(*args, **kwargs)
+        self.assertEqual(caught.exception.code, -32603)
+        self.assertNotRegex(str(caught.exception), "slot_taken|slot-1|handoff-1")
+
+    def test_contradictory_task_copies_in_both_orders(self):
+        for skill in ("book", "book_first_available"):
+            for stream in (False, True):
+                for first, second in ((self.yes, self.no), (self.no, self.yes)):
+                    with self.subTest(skill=skill, stream=stream, first=first):
+                        self.conflict(first, json.dumps(second), skill=skill, stream=stream)
+                        self.assertEqual(self.send(first, json.dumps(first), skill=skill, stream=stream), first)
+
+    def test_split_disagreements_between_notes(self):
+        for other in ({"booked": False}, {"error": "slot_taken"}, task({"booked": False}),
+                      task({"error": {"code": "slot_taken"}}), task({}, "REJECTED"), task({}, "FAILED"),
+                      task({}, "CANCELED"), task({}, "WORKING"), task({}, "INPUT_REQUIRED"),
+                      task({"booked": True, "booking_id": "slot-2"}), {"booked": True, "booking_id": "slot-2"}):
+            with self.subTest(other=other):
+                self.conflict(self.yes, "Note", *json.dumps(other, indent=2).splitlines(), "End",
+                              url="https://ODILELABS.COM:443/mcp/?test")
+
+    def test_one_conflicting_receipt_in_structured_or_text_only(self):
+        for value in (task({"booked": True, "error": "slot_taken"}), task({"booked": True}, "REJECTED"),
+                      dict(self.yes, booked=False), dict(self.no, booked=True)):
+            with self.subTest(value=value):
+                self.conflict(value)
+                self.conflict(None, json.dumps(value))
+        self.conflict(None, json.dumps(self.no), "Note", json.dumps(self.yes))
+        self.conflict(self.yes, "Note", '{"task":{"artifacts":[{"parts":[{"data":{"booked":false,',
+                      '"bo\\u006fked":true}}]}]}}', "End")
+
+    def test_current_outcome_preserves_fallback_deposit_warnings_and_history(self):
+        history = task({"booked": True, "booking_id": "slot-1"})
+        earlier = self.no["task"]["artifacts"][0]
+        history["task"]["artifacts"][0]["parts"].extend(earlier["parts"])
+        history["task"]["artifacts"].append(earlier)
+        for value in (history, task({"booked": False, "saved": True, "fallback": "take_message"}),
+                      task({"booked": False, "booking_id": "slot-1", "deposit_required": {}}, "INPUT_REQUIRED"),
+                      task({"booked": True, "appointment_state": "cancelled", "state": "confirmed"}),
+                      task({"booked": True, "reconciliation": "owner_notice_unconfirmed"}),
+                      task({"booked": True, "tried": [{"booked": False}], "error": {}}), self.no, self.yes):
+            with self.subTest(value=value):
+                self.assertEqual(self.send(value, "History", '{"previous":', json.dumps(self.no), '}',
+                                           'Example {"booked":false}.', json.dumps(value),
+                                           stream=True, skill="book_first_available"), value)
+
+    def test_explicit_refusal_other_tools_and_custom_urls_keep_their_meaning(self):
+        refusal = {"error": "payment_required", "next": "check balance"}
+        self.assertEqual(self.send(self.yes, json.dumps(refusal), failed=True), refusal)
+        for options in ({"tool": "get_direct_payment"}, {"skill": "cancel_booking"}, {"skill": "take_message"},
+                        {"url": "https://example.test/mcp/direct"}, {"url": "https://odilelabs.com/mcp/custom"},
+                        {"url": "https://odilelabs.com:8080/mcp"}, {"url": "http://odilelabs.com/mcp"},
+                        {"url": "https:custom"}):
+            with self.subTest(options=options):
+                self.assertEqual(self.send(self.yes, json.dumps(self.no), **options), self.yes)
+
+    def test_a_block_boundary_can_fall_inside_a_token(self):
+        compact = json.dumps(self.no, separators=(",", ":"))
+        for i in range(1, len(compact)):
+            with self.subTest(cut=i):
+                self.conflict(self.yes, compact[:i], compact[i:])
+                self.conflict(self.yes, "Note", compact[:i], compact[i:], "End", stream=True)
+        self.conflict(self.yes, *compact)
+        self.assertEqual(self.send(self.yes, "Note", '{"his', 'tory":', compact, '}', "End"), self.yes)
+
+    def test_builtin_transport_stops_on_a_conflicting_stream(self):
+        first = text_reply(json.dumps(self.no))
+        first["result"]["structuredContent"] = self.yes
+        stream = MagicMock(status=200, headers={"Content-Type": "text/event-stream"})
+        stream.read1.side_effect = [event(first), AssertionError("extra read")]
+        args = {"biz": "demo", "skill": "book", "message_id": "stable", "request_id": "handoff-1"}
+        with patch("tools._client._IDS", count(1)), patch("tools._client.build_opener") as opener:
+            opener.return_value.open.return_value = stream
+            with self.assertRaisesRegex(OdileError, "before retrying"):
+                OdileDirectClient().call("send_to_business", args)
+            opener.return_value.open.assert_called_once()
+            sent = opener.return_value.open.call_args.args[0]
+            self.assertEqual(json.loads(sent.data)["params"]["arguments"], args)
+        stream.__exit__.assert_called_once()
+
+    def test_check_uses_the_sent_skill(self):
+        class Arguments(dict):
+            def get(self, name, default=None):
+                return "take_message" if name == "skill" else super().get(name, default)
+
+        args = Arguments(skill="book", message_id="stable")
+        self.conflict(self.yes, json.dumps(self.no), args=args)
+
+
 class ReceiptTests(unittest.TestCase):
     def setUp(self):
         # These byte fixtures use IDs 1, 2 ... independently of test order.

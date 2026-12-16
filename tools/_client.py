@@ -58,21 +58,30 @@ def _parse(data):
         return _UNMATCHED
 
 
-def _text_documents(text, parts):
+def _text_documents(text, parts, *, fragments=False):
     """Locate complete JSON documents at block boundaries, ignoring prose."""
+    # A hosted mirror can split even a field name or literal. Do not insert a
+    # newline inside those tokens. The caller still returns the original prose.
+    gap = 0 if fragments else 1
+    if fragments:
+        text = "".join(parts)
     syntax = json.JSONDecoder(parse_int=str, parse_float=str, parse_constant=str)
     offset = 0
+    covered = -1
     for index, part in enumerate(parts):
         end = offset + len(part)
-        offset = end + 1
+        offset = end + gap
+        if index <= covered:  # Nested values in a split document are not separate receipts.
+            continue
         candidate = part.removeprefix("\ufeff").lstrip(" \t\r\n")
         if not candidate:
             continue
         try:
             syntax.decode(candidate)
         except json.JSONDecodeError as error:
-            # Only an unfinished document can continue into the next block.
-            if error.pos != len(candidate) or index + 1 == len(parts):
+            # A partial token can report its start instead of the end of the block.
+            partial = error.pos == len(candidate) or (fragments and candidate.startswith(("{", "[")))
+            if not partial or index + 1 == len(parts):
                 continue
         else:
             yield candidate
@@ -85,22 +94,87 @@ def _text_documents(text, parts):
             continue
         while stop > end:
             index += 1
-            end += 1 + len(parts[index])
+            end += gap + len(parts[index])
         if not text[stop:end].strip(" \t\r\n"):
+            covered = index
             yield text[start:stop]
 
 
-def _text_value(parts):
+def _hosted_booking(request):
+    # Use the exact skill sent on the wire. Custom servers define their own results.
+    if (request.type != "https" or (request.host or "").lower() not in ("odilelabs.com", "odilelabs.com:443")
+            or request.selector.partition("?")[0] not in ("/mcp", "/mcp/", "/mcp/direct", "/mcp/direct/")):
+        return False
+    params = json.loads(request.data)["params"]
+    args = params["arguments"]
+    return (params["name"] == "send_to_business" and isinstance(args, dict)
+            and args.get("skill") in ("book", "book_first_available"))
+
+
+def _has_error(detail):
+    error = detail.get("error")
+    return bool(error.strip() if isinstance(error, str) else error)
+
+
+def _first_object(items):
+    if isinstance(items, list) and items and isinstance(items[0], dict):
+        return items[0]
+    return {}
+
+
+class _BookingCheck:
+    """Compare only the current booking across copies of one tool response."""
+
+    def __init__(self):
+        self.confirmed = False
+        self.denied = False
+        self.booking_id = None
+
+    def _fields(self, fields):
+        if fields.get("booked") is True:
+            self.confirmed = True
+            ident = fields.get("booking_id")
+            if isinstance(ident, str) and ident:
+                if self.booking_id and self.booking_id != ident:
+                    raise OdileError(-32603, f"Conflicting booking IDs. {_CAUTION}")
+                self.booking_id = ident
+        if fields.get("booked") is False or _has_error(fields):
+            self.denied = True
+
+    def check(self, detail):
+        self._fields(detail)
+        task = detail.get("task")
+        if isinstance(task, dict):
+            status = task.get("status")
+            state = status.get("state") if isinstance(status, dict) else None
+            # Completion can mean a fallback message. A deposit can already have an ID.
+            if isinstance(state, str) and state.startswith("TASK_STATE_") and state != "TASK_STATE_COMPLETED":
+                self.denied = True
+            # Later artifacts and parts may describe earlier attempts.
+            current = _first_object(task.get("artifacts"))
+            data = _first_object(current.get("parts")).get("data")
+            if isinstance(data, dict):
+                self._fields(data)
+        if self.confirmed and self.denied:
+            raise OdileError(-32603, f"Conflicting booking result. {_CAUTION}")
+
+
+def _text_value(parts, booking=None):
     text = "\n".join(parts)
     parsed = _parse(text.removeprefix("\ufeff"))
     if parsed is not _UNMATCHED:
+        if booking and isinstance(parsed, dict):
+            booking.check(parsed)
         return parsed
     # Prose can surround a receipt spanning several blocks. Never trust the
     # permissive decoder's values, even if the whole reply looks like text.
     try:
-        for document in _text_documents(text, parts):
-            if _parse(document) is _UNMATCHED:
+        for document in _text_documents(text, parts, fragments=booking is not None):
+            detail = _parse(document)
+            if detail is _UNMATCHED:
                 break
+            if booking and isinstance(detail, dict):
+                booking.check(detail)
         else:
             return text
     except RecursionError:
@@ -116,7 +190,7 @@ def _response_id(frame):
     return ident if type(ident) is int or ident is None else _UNMATCHED
 
 
-def _reply(body, rpc_id, failure):
+def _reply(body, rpc_id, failure, hosted_booking):
     # Check the whole batch before trusting a success that could be contradicted.
     if isinstance(body, list) and sum(_response_id(frame) == rpc_id for frame in body) > 1:
         raise OdileError(failure or -32603, f"Ambiguous JSON-RPC batch. {_CAUTION}")
@@ -137,8 +211,15 @@ def _reply(body, rpc_id, failure):
         if not isinstance(result, dict) or type(result.get("isError", False)) is not bool:
             raise OdileError(-32603, f"Invalid MCP result. {_CAUTION}")
         failed = result.get("isError", False)
+        booking = _BookingCheck() if hosted_booking and not failed else None
         if not failed and "structuredContent" in result:
-            return result["structuredContent"]
+            structured = result["structuredContent"]
+            if not booking:
+                return structured
+            if isinstance(structured, dict):
+                booking.check(structured)
+            if "content" not in result:
+                return structured
         if not isinstance(result.get("content"), list):
             raise OdileError(-32603, f"Invalid MCP content. {_CAUTION}")
         parts = []
@@ -149,7 +230,9 @@ def _reply(body, rpc_id, failure):
                 if not isinstance(part.get("text"), str):
                     raise OdileError(-32603, f"Invalid MCP text. {_CAUTION}")
                 parts.append(part["text"])
-        value = _text_value(parts)
+        value = _text_value(parts, booking)
+        if booking and "structuredContent" in result:
+            return structured
         if failed:
             # Direct returns actionable refusals in text (e.g. not_found and
             # voice_fallback). Never present structured success on an error: a
@@ -231,7 +314,7 @@ def _events(chunks):
         yield _parse(data)
 
 
-def _read_reply(stream, status, media_type, rpc_id, deadline):
+def _read_reply(stream, status, media_type, rpc_id, deadline, hosted_booking):
     failure = status if not 200 <= status < 300 else None
     if 300 <= status < 400:
         raise OdileError(status, f"Refused HTTP redirect. {_CAUTION}")
@@ -241,13 +324,13 @@ def _read_reply(stream, status, media_type, rpc_id, deadline):
             for frame in _events(chunks):
                 if frame is _UNMATCHED:
                     raise OdileError(failure or -32603, f"Invalid JSON in MCP event. {_CAUTION}")
-                value = _reply(frame, rpc_id, failure)
+                value = _reply(frame, rpc_id, failure, hosted_booking)
                 if value is not _UNMATCHED:
                     return value
         else:
             raw = b"".join(chunks)
             body = _parse(raw)
-            value = _reply(body, rpc_id, failure)
+            value = _reply(body, rpc_id, failure, hosted_booking)
             if value is not _UNMATCHED:
                 return value
             if failure and isinstance(body, dict) and "id" not in body and "jsonrpc" not in body:
@@ -288,6 +371,7 @@ class OdileDirectClient:
         self.fetch = fetch
 
     def _fetch(self, request, rpc_id):
+        hosted_booking = _hosted_booking(request)
         deadline = None if self.timeout is None else monotonic() + self.timeout
         if self.fetch is not None:
             # The optional fetch adapter returns a buffered (status, bytes) pair.
@@ -295,7 +379,7 @@ class OdileDirectClient:
             # Only the built-in transport has Content-Type. Look for a data
             # line inside the same byte budget, ignoring other SSE fields.
             sse = re.search(rb"(?:^(?:\xef\xbb\xbf)?|[\r\n])data:", body[:MAX_BYTES])
-            return _read_reply(BytesIO(body), status, "text/event-stream" if sse else "", rpc_id, deadline)
+            return _read_reply(BytesIO(body), status, "text/event-stream" if sse else "", rpc_id, deadline, hosted_booking)
         try:
             response = build_opener(_NoRedirect).open(request, timeout=self.timeout)
         except HTTPError as error:
@@ -304,7 +388,7 @@ class OdileDirectClient:
             raise OdileError(-32603, f"MCP request interrupted. {_CAUTION}") from error
         with response:
             media_type = (response.headers or {}).get("Content-Type", "").partition(";")[0].strip().lower()
-            return _read_reply(response, response.status, media_type, rpc_id, deadline)
+            return _read_reply(response, response.status, media_type, rpc_id, deadline, hosted_booking)
 
     def call(self, tool, arguments):
         if tool in ("call_business", "reach_business"):
